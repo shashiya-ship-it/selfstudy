@@ -71,10 +71,53 @@ function getLocalDateString() {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
+
   return `${year}-${month}-${day}`;
 }
 
-function buildCurve(logs: StudyLog[], today: string): CurvePoint[] {
+/* Calculate estimated memory retention at a particular time. */
+function calculateRetentionAt(
+  logs: StudyLog[],
+  targetDate: Date
+): number {
+  const latestLog = [...logs]
+    .filter(
+      (log) => new Date(log.studied_at).getTime() <= targetDate.getTime()
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.studied_at).getTime() -
+        new Date(a.studied_at).getTime()
+    )[0];
+
+  if (!latestLog) return 0;
+
+  const activityDate = new Date(latestLog.studied_at);
+
+  const daysSince = Math.max(
+    0,
+    (targetDate.getTime() - activityDate.getTime()) /
+      (1000 * 60 * 60 * 24)
+  );
+
+  const startingMemory = latestLog.memory_level * 20;
+
+  const decayRate =
+    0.17 - latestLog.memory_level * 0.018;
+
+  const retention =
+    startingMemory * Math.exp(-decayRate * daysSince);
+
+  return Number(
+    Math.max(0, Math.min(100, retention)).toFixed(1)
+  );
+}
+
+/* Build 30 days of history and 30 days of future prediction. */
+function buildCurve(
+  logs: StudyLog[],
+  today: string
+): CurvePoint[] {
   if (!logs.length || !today) return [];
 
   const sorted = [...logs].sort(
@@ -83,54 +126,40 @@ function buildCurve(logs: StudyLog[], today: string): CurvePoint[] {
       new Date(b.studied_at).getTime()
   );
 
+  const todayDate = new Date(`${today}T12:00:00`);
+
   const firstDate = new Date(sorted[0].studied_at);
-  const endDate = new Date(`${today}T23:59:59`);
-  const startDate = new Date(firstDate);
+  firstDate.setHours(0, 0, 0, 0);
 
-  // Keep the chart readable when a topic has a long history.
-  const thirtyDaysAgo = new Date(endDate);
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
+  const historyStart = new Date(todayDate);
+  historyStart.setDate(historyStart.getDate() - 29);
+  historyStart.setHours(0, 0, 0, 0);
 
-  if (startDate < thirtyDaysAgo) {
-    startDate.setTime(thirtyDaysAgo.getTime());
-  }
+  const startDate =
+    firstDate > historyStart ? firstDate : historyStart;
+
+  const endDate = new Date(todayDate);
+  endDate.setDate(endDate.getDate() + 30);
+  endDate.setHours(12, 0, 0, 0);
 
   const points: CurvePoint[] = [];
   const cursor = new Date(startDate);
+  cursor.setHours(12, 0, 0, 0);
 
   while (cursor <= endDate) {
     const currentDay = new Date(cursor);
-    currentDay.setHours(23, 59, 59, 999);
 
-    const latestLog = [...sorted]
-      .reverse()
-      .find((log) => new Date(log.studied_at) <= currentDay);
-
-    let retention = 0;
-
-    if (latestLog) {
-      const activityDate = new Date(latestLog.studied_at);
-      const daysSince = Math.max(
-        0,
-        (currentDay.getTime() - activityDate.getTime()) /
-          (1000 * 60 * 60 * 24)
-      );
-
-      const startingMemory = latestLog.memory_level * 20;
-      const decayRate = 0.17 - latestLog.memory_level * 0.018;
-
-      retention = Math.max(
-        0,
-        Math.min(100, startingMemory * Math.exp(-decayRate * daysSince))
-      );
-    }
+    const retention = calculateRetentionAt(
+      sorted,
+      currentDay
+    );
 
     points.push({
       day: cursor.toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
       }),
-      retention: Number(retention.toFixed(1)),
+      retention,
     });
 
     cursor.setDate(cursor.getDate() + 1);
@@ -141,6 +170,7 @@ function buildCurve(logs: StudyLog[], today: string): CurvePoint[] {
 
 export default function ForgettingCurvePage() {
   const router = useRouter();
+
   const { dark, toggleTheme, mounted } = useTheme();
 
   const [supabase] = useState(() => createClient());
@@ -157,35 +187,44 @@ export default function ForgettingCurvePage() {
   const [topicDescription, setTopicDescription] = useState("");
   const [editingTopicId, setEditingTopicId] = useState("");
 
-  const [activityType, setActivityType] = useState<"study" | "revision">(
-    "study"
-  );
+  const [activityType, setActivityType] = useState<
+    "study" | "revision"
+  >("study");
+
   const [memoryLevel, setMemoryLevel] = useState(3);
   const [studyDate, setStudyDate] = useState("");
   const [studyNotes, setStudyNotes] = useState("");
 
   const [searchTerm, setSearchTerm] = useState("");
+
   const [loading, setLoading] = useState(true);
   const [savingTopic, setSavingTopic] = useState(false);
   const [savingLog, setSavingLog] = useState(false);
   const [deletingTopicId, setDeletingTopicId] = useState("");
+
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [today, setToday] = useState("");
 
   const loadData = useCallback(
     async (currentUserId: string) => {
-      const [subjectResult, topicResult, logResult] = await Promise.all([
+      const [
+        subjectResult,
+        topicResult,
+        logResult,
+      ] = await Promise.all([
         supabase
           .from("subjects")
           .select("id, name, color")
           .eq("user_id", currentUserId)
           .order("name"),
+
         supabase
           .from("study_topics")
           .select("*")
           .eq("user_id", currentUserId)
           .order("created_at", { ascending: false }),
+
         supabase
           .from("topic_study_logs")
           .select("*")
@@ -197,25 +236,38 @@ export default function ForgettingCurvePage() {
       if (topicResult.error) throw topicResult.error;
       if (logResult.error) throw logResult.error;
 
-      const subjectData = (subjectResult.data || []) as Subject[];
-      const topicData = (topicResult.data || []) as Topic[];
-      const logData = (logResult.data || []) as StudyLog[];
+      const subjectData =
+        (subjectResult.data || []) as Subject[];
+
+      const topicData =
+        (topicResult.data || []) as Topic[];
+
+      const logData =
+        (logResult.data || []) as StudyLog[];
 
       setSubjects(subjectData);
       setTopics(topicData);
       setLogs(logData);
 
       setSelectedSubject((current) => {
-        if (current && subjectData.some((item) => item.id === current)) {
+        if (
+          current &&
+          subjectData.some((item) => item.id === current)
+        ) {
           return current;
         }
+
         return subjectData[0]?.id || "";
       });
 
       setSelectedTopic((current) => {
-        if (current && topicData.some((item) => item.id === current)) {
+        if (
+          current &&
+          topicData.some((item) => item.id === current)
+        ) {
           return current;
         }
+
         return "";
       });
     },
@@ -223,13 +275,16 @@ export default function ForgettingCurvePage() {
   );
 
   useEffect(() => {
-    setToday(getLocalDateString());
-    setStudyDate(getLocalDateString());
+    const localToday = getLocalDateString();
+
+    setToday(localToday);
+    setStudyDate(localToday);
 
     let active = true;
 
     async function initialize() {
-      const { data, error: authError } = await supabase.auth.getUser();
+      const { data, error: authError } =
+        await supabase.auth.getUser();
 
       if (!active) return;
 
@@ -244,7 +299,10 @@ export default function ForgettingCurvePage() {
         await loadData(data.user.id);
       } catch (loadError) {
         console.error(loadError);
-        setError("Unable to load your study topics. Please refresh the page.");
+
+        setError(
+          "Unable to load your study topics. Please refresh the page."
+        );
       } finally {
         if (active) setLoading(false);
       }
@@ -254,9 +312,13 @@ export default function ForgettingCurvePage() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!session?.user) router.push("/login");
-    });
+    } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (!session?.user) {
+          router.push("/login");
+        }
+      }
+    );
 
     return () => {
       active = false;
@@ -265,7 +327,10 @@ export default function ForgettingCurvePage() {
   }, [supabase, router, loadData]);
 
   const subjectTopics = useMemo(
-    () => topics.filter((topic) => topic.subject_id === selectedSubject),
+    () =>
+      topics.filter(
+        (topic) => topic.subject_id === selectedSubject
+      ),
     [topics, selectedSubject]
   );
 
@@ -281,7 +346,9 @@ export default function ForgettingCurvePage() {
     );
   }, [subjectTopics, searchTerm]);
 
-  const activeTopic = topics.find((topic) => topic.id === selectedTopic);
+  const activeTopic = topics.find(
+    (topic) => topic.id === selectedTopic
+  );
 
   const topicLogs = useMemo(
     () =>
@@ -300,18 +367,24 @@ export default function ForgettingCurvePage() {
     [topicLogs, today]
   );
 
-  const currentRetention = curveData.length
-    ? curveData[curveData.length - 1].retention
-    : 0;
+  const currentRetention = useMemo(() => {
+    if (!today || !topicLogs.length) return 0;
 
-  const lastActivity = topicLogs[0] || null;
+    return calculateRetentionAt(
+      topicLogs,
+      new Date(`${today}T23:59:59`)
+    );
+  }, [topicLogs, today]);
+
   const revisionCount = topicLogs.filter(
     (log) => log.activity_type === "revision"
   ).length;
 
   async function saveTopic() {
     if (!userId || !selectedSubject || !topicName.trim()) {
-      setError("Please select a subject and enter a topic name.");
+      setError(
+        "Please select a subject and enter a topic name."
+      );
       return;
     }
 
@@ -336,7 +409,9 @@ export default function ForgettingCurvePage() {
 
         setTopics((current) =>
           current.map((topic) =>
-            topic.id === editingTopicId ? { ...topic, ...payload } : topic
+            topic.id === editingTopicId
+              ? { ...topic, ...payload }
+              : topic
           )
         );
 
@@ -354,8 +429,14 @@ export default function ForgettingCurvePage() {
 
         if (insertError) throw insertError;
 
-        setTopics((current) => [data as Topic, ...current]);
+        setTopics((current) => [
+          data as Topic,
+          ...current,
+        ]);
+
         setSelectedTopic(data.id);
+        setActivityType("study");
+
         setMessage("Topic added successfully.");
       }
 
@@ -364,7 +445,10 @@ export default function ForgettingCurvePage() {
       setEditingTopicId("");
     } catch (saveError) {
       console.error(saveError);
-      setError("Unable to save this topic. Please try again.");
+
+      setError(
+        "Unable to save this topic. Please try again."
+      );
     } finally {
       setSavingTopic(false);
     }
@@ -376,7 +460,10 @@ export default function ForgettingCurvePage() {
     setTopicDescription(topic.description || "");
     setSelectedTopic(topic.id);
 
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
   }
 
   function cancelEditing() {
@@ -403,16 +490,29 @@ export default function ForgettingCurvePage() {
       .eq("user_id", userId);
 
     if (deleteError) {
-      setError("Unable to delete this topic. Please try again.");
+      setError(
+        "Unable to delete this topic. Please try again."
+      );
+
       setDeletingTopicId("");
       return;
     }
 
-    setTopics((current) => current.filter((item) => item.id !== topic.id));
-    setLogs((current) => current.filter((item) => item.topic_id !== topic.id));
+    setTopics((current) =>
+      current.filter((item) => item.id !== topic.id)
+    );
 
-    if (selectedTopic === topic.id) setSelectedTopic("");
-    if (editingTopicId === topic.id) cancelEditing();
+    setLogs((current) =>
+      current.filter((item) => item.topic_id !== topic.id)
+    );
+
+    if (selectedTopic === topic.id) {
+      setSelectedTopic("");
+    }
+
+    if (editingTopicId === topic.id) {
+      cancelEditing();
+    }
 
     setMessage("Topic deleted successfully.");
     setDeletingTopicId("");
@@ -420,7 +520,9 @@ export default function ForgettingCurvePage() {
 
   async function saveStudyLog() {
     if (!userId || !selectedTopic || !studyDate) {
-      setError("Please select a topic and activity date.");
+      setError(
+        "Please select a topic and activity date."
+      );
       return;
     }
 
@@ -428,7 +530,9 @@ export default function ForgettingCurvePage() {
     setError("");
     setMessage("");
 
-    const selectedDate = new Date(`${studyDate}T12:00:00`);
+    const selectedDate = new Date(
+      `${studyDate}T12:00:00`
+    );
 
     const { data, error: insertError } = await supabase
       .from("topic_study_logs")
@@ -445,25 +549,38 @@ export default function ForgettingCurvePage() {
 
     if (insertError) {
       console.error(insertError);
-      setError("Unable to save this study activity. Please try again.");
+
+      setError(
+        "Unable to save this study activity. Please try again."
+      );
+
       setSavingLog(false);
       return;
     }
 
-    setLogs((current) => [data as StudyLog, ...current]);
+    setLogs((current) => [
+      data as StudyLog,
+      ...current,
+    ]);
+
     setStudyNotes("");
     setMemoryLevel(3);
     setActivityType("revision");
+
     setMessage(
       activityType === "revision"
         ? "Revision recorded. Your topic curve has been updated."
         : "Study activity recorded. Your topic curve has been updated."
     );
+
     setSavingLog(false);
   }
 
   async function deleteLog(log: StudyLog) {
-    const confirmed = window.confirm("Delete this study activity?");
+    const confirmed = window.confirm(
+      "Delete this study activity?"
+    );
+
     if (!confirmed) return;
 
     const { error: deleteError } = await supabase
@@ -477,18 +594,29 @@ export default function ForgettingCurvePage() {
       return;
     }
 
-    setLogs((current) => current.filter((item) => item.id !== log.id));
+    setLogs((current) =>
+      current.filter((item) => item.id !== log.id)
+    );
+
     setMessage("Study activity deleted.");
   }
 
-  const pageBg = dark ? "bg-[#050B18] text-white" : "bg-slate-50 text-slate-900";
+  const pageBg = dark
+    ? "bg-[#050B18] text-white"
+    : "bg-slate-50 text-slate-900";
+
   const panel = dark
     ? "border-white/[0.08] bg-[#0B1426]"
     : "border-slate-200 bg-white";
-  const muted = dark ? "text-slate-400" : "text-slate-500";
+
+  const muted = dark
+    ? "text-slate-400"
+    : "text-slate-500";
+
   const inputClass = dark
     ? "border-white/10 bg-[#07101F] text-white placeholder:text-slate-500"
     : "border-slate-200 bg-white text-slate-900 placeholder:text-slate-400";
+
   const buttonSecondary = dark
     ? "border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]"
     : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50";
@@ -499,7 +627,10 @@ export default function ForgettingCurvePage() {
         <div className="flex min-h-screen items-center justify-center">
           <div className="text-center">
             <div className="mx-auto h-10 w-10 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
-            <p className={`mt-4 text-sm ${muted}`}>Loading your study space...</p>
+
+            <p className={`mt-4 text-sm ${muted}`}>
+              Loading your study space...
+            </p>
           </div>
         </div>
       </main>
@@ -508,7 +639,10 @@ export default function ForgettingCurvePage() {
 
   return (
     <main className={`min-h-screen ${pageBg}`}>
-      <Navbar dark={dark} onThemeToggle={toggleTheme} />
+      <Navbar
+        dark={dark}
+        onThemeToggle={toggleTheme}
+      />
 
       <div className="mx-auto max-w-7xl px-4 pb-16 pt-28 sm:px-6 lg:px-8">
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
@@ -525,10 +659,12 @@ export default function ForgettingCurvePage() {
               <div className="rounded-2xl bg-sky-500/10 p-3 text-sky-400">
                 <TrendingUp size={25} />
               </div>
+
               <div>
                 <h1 className="text-2xl font-bold sm:text-3xl">
                   Forgetting Curve
                 </h1>
+
                 <p className={`mt-1 text-sm ${muted}`}>
                   Track your memory and plan smarter revisions.
                 </p>
@@ -538,7 +674,10 @@ export default function ForgettingCurvePage() {
 
           <div className="flex items-center gap-2">
             <span className="rounded-full border border-sky-400/20 bg-sky-400/10 px-3 py-1.5 text-xs font-medium text-sky-400">
-              <Sparkles className="mr-1 inline" size={13} />
+              <Sparkles
+                className="mr-1 inline"
+                size={13}
+              />
               Smart Revision
             </span>
           </div>
@@ -558,16 +697,24 @@ export default function ForgettingCurvePage() {
 
         <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
           {/* LEFT: SUBJECTS AND TOPICS */}
+
           <aside className="space-y-5">
             <section className={`rounded-2xl border p-5 ${panel}`}>
               <div className="mb-4 flex items-center gap-2">
-                <BookOpen className="text-sky-400" size={19} />
-                <h2 className="font-semibold">Select Subject</h2>
+                <BookOpen
+                  className="text-sky-400"
+                  size={19}
+                />
+
+                <h2 className="font-semibold">
+                  Select Subject
+                </h2>
               </div>
 
               {subjects.length === 0 ? (
                 <div className={`rounded-xl border border-dashed p-4 text-sm ${muted}`}>
                   No subjects found. Add a subject from My Subjects first.
+
                   <Link
                     href="/subjects"
                     className="mt-3 inline-block font-semibold text-sky-400 hover:underline"
@@ -587,11 +734,15 @@ export default function ForgettingCurvePage() {
                     className={`w-full appearance-none rounded-xl border px-4 py-3 pr-10 text-sm outline-none focus:border-sky-400 ${inputClass}`}
                   >
                     {subjects.map((subject) => (
-                      <option key={subject.id} value={subject.id}>
+                      <option
+                        key={subject.id}
+                        value={subject.id}
+                      >
                         {subject.name}
                       </option>
                     ))}
                   </select>
+
                   <ChevronDown
                     className={`pointer-events-none absolute right-3 top-3.5 ${muted}`}
                     size={17}
@@ -602,7 +753,10 @@ export default function ForgettingCurvePage() {
 
             <section className={`rounded-2xl border p-5 ${panel}`}>
               <div className="mb-4 flex items-center justify-between gap-2">
-                <h2 className="font-semibold">My Topics</h2>
+                <h2 className="font-semibold">
+                  My Topics
+                </h2>
+
                 <span className={`text-xs ${muted}`}>
                   {subjectTopics.length} topics
                 </span>
@@ -613,9 +767,12 @@ export default function ForgettingCurvePage() {
                   className={`absolute left-3 top-3 ${muted}`}
                   size={16}
                 />
+
                 <input
                   value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
+                  onChange={(event) =>
+                    setSearchTerm(event.target.value)
+                  }
                   placeholder="Search topics..."
                   className={`w-full rounded-xl border py-2.5 pl-9 pr-3 text-sm outline-none focus:border-sky-400 ${inputClass}`}
                 />
@@ -630,7 +787,9 @@ export default function ForgettingCurvePage() {
                   </p>
                 ) : (
                   visibleTopics.map((topic) => {
-                    const active = selectedTopic === topic.id;
+                    const active =
+                      selectedTopic === topic.id;
+
                     const count = logs.filter(
                       (log) => log.topic_id === topic.id
                     ).length;
@@ -659,6 +818,7 @@ export default function ForgettingCurvePage() {
                           <span className="block truncate text-sm font-medium">
                             {topic.topic_name}
                           </span>
+
                           <span className={`mt-1 block text-xs ${muted}`}>
                             {count} study activities
                           </span>
@@ -668,7 +828,7 @@ export default function ForgettingCurvePage() {
                           type="button"
                           title="Edit topic"
                           onClick={() => startEditing(topic)}
-                          className={`rounded-lg p-2 opacity-70 transition hover:bg-sky-500/10 hover:text-sky-400 sm:opacity-0 sm:group-hover:opacity-100`}
+                          className="rounded-lg p-2 opacity-70 transition hover:bg-sky-500/10 hover:text-sky-400 sm:opacity-0 sm:group-hover:opacity-100"
                         >
                           <Edit3 size={15} />
                         </button>
@@ -692,19 +852,30 @@ export default function ForgettingCurvePage() {
             <section className={`rounded-2xl border p-5 ${panel}`}>
               <div className="mb-4 flex items-center gap-2">
                 {editingTopicId ? (
-                  <Edit3 className="text-sky-400" size={18} />
+                  <Edit3
+                    className="text-sky-400"
+                    size={18}
+                  />
                 ) : (
-                  <Plus className="text-sky-400" size={19} />
+                  <Plus
+                    className="text-sky-400"
+                    size={19}
+                  />
                 )}
+
                 <h2 className="font-semibold">
-                  {editingTopicId ? "Edit Topic" : "Add New Topic"}
+                  {editingTopicId
+                    ? "Edit Topic"
+                    : "Add New Topic"}
                 </h2>
               </div>
 
               <div className="space-y-3">
                 <input
                   value={topicName}
-                  onChange={(event) => setTopicName(event.target.value)}
+                  onChange={(event) =>
+                    setTopicName(event.target.value)
+                  }
                   placeholder="Topic name"
                   maxLength={100}
                   className={`w-full rounded-xl border px-4 py-3 text-sm outline-none focus:border-sky-400 ${inputClass}`}
@@ -712,7 +883,9 @@ export default function ForgettingCurvePage() {
 
                 <textarea
                   value={topicDescription}
-                  onChange={(event) => setTopicDescription(event.target.value)}
+                  onChange={(event) =>
+                    setTopicDescription(event.target.value)
+                  }
                   placeholder="Description (optional)"
                   rows={3}
                   maxLength={500}
@@ -758,29 +931,37 @@ export default function ForgettingCurvePage() {
           </aside>
 
           {/* RIGHT: SELECTED TOPIC CURVE */}
+
           <div className="space-y-5">
             {!activeTopic ? (
               <section className={`flex min-h-[430px] flex-col items-center justify-center rounded-2xl border p-8 text-center ${panel}`}>
                 <div className="mb-4 rounded-2xl bg-sky-500/10 p-5 text-sky-400">
                   <BookOpen size={34} />
                 </div>
-                <h2 className="text-xl font-semibold">Select a Topic</h2>
+
+                <h2 className="text-xl font-semibold">
+                  Select a Topic
+                </h2>
+
                 <p className={`mt-2 max-w-sm text-sm leading-6 ${muted}`}>
-                  Choose a topic from the list or add a new topic to view its
-                  individual forgetting curve and revision history.
+                  Choose a topic from the list or add a new topic to view its individual forgetting curve and revision history.
                 </p>
               </section>
             ) : (
               <>
+                {/* TOPIC SUMMARY */}
+
                 <section className={`rounded-2xl border p-5 sm:p-6 ${panel}`}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <p className={`mb-1 text-xs font-semibold uppercase tracking-wider ${muted}`}>
                         Selected Topic
                       </p>
+
                       <h2 className="text-xl font-bold sm:text-2xl">
                         {activeTopic.topic_name}
                       </h2>
+
                       {activeTopic.description && (
                         <p className={`mt-2 max-w-xl text-sm ${muted}`}>
                           {activeTopic.description}
@@ -795,21 +976,32 @@ export default function ForgettingCurvePage() {
 
                   <div className="mt-6 grid gap-3 sm:grid-cols-3">
                     <div className={`rounded-xl p-4 ${dark ? "bg-white/[0.04]" : "bg-slate-50"}`}>
-                      <p className={`text-xs ${muted}`}>Estimated Retention</p>
+                      <p className={`text-xs ${muted}`}>
+                        Estimated Retention
+                      </p>
+
                       <p className="mt-1 text-2xl font-bold text-sky-400">
-                        {topicLogs.length ? `${currentRetention.toFixed(1)}%` : "—"}
+                        {topicLogs.length
+                          ? `${currentRetention.toFixed(1)}%`
+                          : "—"}
                       </p>
                     </div>
 
                     <div className={`rounded-xl p-4 ${dark ? "bg-white/[0.04]" : "bg-slate-50"}`}>
-                      <p className={`text-xs ${muted}`}>Total Activities</p>
+                      <p className={`text-xs ${muted}`}>
+                        Total Activities
+                      </p>
+
                       <p className="mt-1 text-2xl font-bold">
                         {topicLogs.length}
                       </p>
                     </div>
 
                     <div className={`rounded-xl p-4 ${dark ? "bg-white/[0.04]" : "bg-slate-50"}`}>
-                      <p className={`text-xs ${muted}`}>Revisions</p>
+                      <p className={`text-xs ${muted}`}>
+                        Revisions
+                      </p>
+
                       <p className="mt-1 text-2xl font-bold">
                         {revisionCount}
                       </p>
@@ -817,21 +1009,30 @@ export default function ForgettingCurvePage() {
                   </div>
                 </section>
 
+                {/* MEMORY CURVE */}
+
                 <section className={`rounded-2xl border p-5 sm:p-6 ${panel}`}>
                   <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="font-semibold">Memory Retention Curve</h3>
+                      <h3 className="font-semibold">
+                        Memory Retention Curve
+                      </h3>
+
                       <p className={`mt-1 text-xs ${muted}`}>
                         Estimated memory retention based on your study and revision records
                       </p>
                     </div>
+
                     <span className="rounded-lg bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-400">
                       0–100%
                     </span>
                   </div>
 
                   {curveData.length > 0 ? (
-                    <ForgettingCurveChart data={curveData} dark={dark} />
+                    <ForgettingCurveChart
+                      data={curveData}
+                      dark={dark}
+                    />
                   ) : (
                     <div className={`flex h-[250px] items-center justify-center rounded-xl border border-dashed text-center text-sm ${dark ? "border-white/10 text-slate-400" : "border-slate-200 text-slate-500"}`}>
                       Record your first study activity to generate this curve.
@@ -839,17 +1040,24 @@ export default function ForgettingCurvePage() {
                   )}
 
                   <p className={`mt-3 text-xs leading-5 ${muted}`}>
-                    This is an estimated learning model, not a direct measurement
-                    of your actual memory. Recording revisions and memory ratings
-                    helps personalize the curve.
+                    This is an estimated learning model, not a direct measurement of your actual memory. Recording revisions and memory ratings helps personalize the curve. The chart also forecasts the next 30 days.
                   </p>
                 </section>
 
+                {/* RECORD STUDY OR REVISION */}
+
                 <section className={`rounded-2xl border p-5 sm:p-6 ${panel}`}>
                   <div className="mb-5 flex items-center gap-2">
-                    <RefreshCw className="text-sky-400" size={19} />
+                    <RefreshCw
+                      className="text-sky-400"
+                      size={19}
+                    />
+
                     <div>
-                      <h3 className="font-semibold">Record Study / Revision</h3>
+                      <h3 className="font-semibold">
+                        Record Study / Revision
+                      </h3>
+
                       <p className={`mt-1 text-xs ${muted}`}>
                         Every new record updates this topic's curve.
                       </p>
@@ -861,15 +1069,23 @@ export default function ForgettingCurvePage() {
                       <label className={`mb-2 block text-sm font-medium ${muted}`}>
                         Activity
                       </label>
+
                       <select
                         value={activityType}
                         onChange={(event) =>
-                          setActivityType(event.target.value as "study" | "revision")
+                          setActivityType(
+                            event.target.value as "study" | "revision"
+                          )
                         }
                         className={`w-full rounded-xl border px-4 py-3 text-sm outline-none focus:border-sky-400 ${inputClass}`}
                       >
-                        <option value="study">First Study</option>
-                        <option value="revision">Revision</option>
+                        <option value="study">
+                          First Study
+                        </option>
+
+                        <option value="revision">
+                          Revision
+                        </option>
                       </select>
                     </div>
 
@@ -877,11 +1093,14 @@ export default function ForgettingCurvePage() {
                       <label className={`mb-2 block text-sm font-medium ${muted}`}>
                         Activity Date
                       </label>
+
                       <input
                         type="date"
                         value={studyDate}
                         max={today || undefined}
-                        onChange={(event) => setStudyDate(event.target.value)}
+                        onChange={(event) =>
+                          setStudyDate(event.target.value)
+                        }
                         className={`w-full rounded-xl border px-4 py-3 text-sm outline-none focus:border-sky-400 ${inputClass}`}
                       />
                     </div>
@@ -897,14 +1116,19 @@ export default function ForgettingCurvePage() {
                         <button
                           key={rating}
                           type="button"
-                          onClick={() => setMemoryLevel(rating)}
+                          onClick={() =>
+                            setMemoryLevel(rating)
+                          }
                           className={`rounded-xl border px-2 py-3 text-center transition ${
                             memoryLevel === rating
                               ? "border-sky-400 bg-sky-500/15 text-sky-400"
                               : buttonSecondary
                           }`}
                         >
-                          <span className="block text-lg font-bold">{rating}</span>
+                          <span className="block text-lg font-bold">
+                            {rating}
+                          </span>
+
                           <span className="mt-1 block text-[10px] leading-3">
                             {ratingLabels[rating]}
                           </span>
@@ -917,9 +1141,12 @@ export default function ForgettingCurvePage() {
                     <label className={`mb-2 block text-sm font-medium ${muted}`}>
                       Notes (Optional)
                     </label>
+
                     <textarea
                       value={studyNotes}
-                      onChange={(event) => setStudyNotes(event.target.value)}
+                      onChange={(event) =>
+                        setStudyNotes(event.target.value)
+                      }
                       rows={3}
                       placeholder="What did you revise? What was difficult?"
                       className={`w-full resize-none rounded-xl border px-4 py-3 text-sm outline-none focus:border-sky-400 ${inputClass}`}
@@ -937,20 +1164,29 @@ export default function ForgettingCurvePage() {
                     ) : (
                       <>
                         <Check size={17} />
-                        Save {activityType === "revision" ? "Revision" : "Study Activity"}
+                        Save{" "}
+                        {activityType === "revision"
+                          ? "Revision"
+                          : "Study Activity"}
                       </>
                     )}
                   </button>
                 </section>
 
+                {/* REVISION HISTORY */}
+
                 <section className={`rounded-2xl border p-5 sm:p-6 ${panel}`}>
                   <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="font-semibold">Revision History</h3>
+                      <h3 className="font-semibold">
+                        Revision History
+                      </h3>
+
                       <p className={`mt-1 text-xs ${muted}`}>
                         All study and revision activities for this topic
                       </p>
                     </div>
+
                     <span className={`text-xs ${muted}`}>
                       {topicLogs.length} records
                     </span>
@@ -966,7 +1202,9 @@ export default function ForgettingCurvePage() {
                         <div
                           key={log.id}
                           className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
-                            dark ? "border-white/[0.07] bg-white/[0.02]" : "border-slate-100 bg-slate-50"
+                            dark
+                              ? "border-white/[0.07] bg-white/[0.02]"
+                              : "border-slate-100 bg-slate-50"
                           }`}
                         >
                           <div className="flex min-w-0 items-start gap-3">
@@ -980,12 +1218,16 @@ export default function ForgettingCurvePage() {
 
                             <div className="min-w-0">
                               <p className="text-sm font-semibold">
-                                {log.activity_type === "revision" ? "Revision" : "First Study"}
+                                {log.activity_type === "revision"
+                                  ? "Revision"
+                                  : "First Study"}
                               </p>
+
                               <p className={`mt-1 flex items-center gap-1 text-xs ${muted}`}>
                                 <CalendarDays size={12} />
                                 {formatDate(log.studied_at)}
                               </p>
+
                               {log.notes && (
                                 <p className={`mt-2 break-words text-xs ${muted}`}>
                                   {log.notes}
@@ -999,10 +1241,12 @@ export default function ForgettingCurvePage() {
                               <p className="text-sm font-bold text-sky-400">
                                 {log.memory_level}/5
                               </p>
+
                               <p className={`text-[11px] ${muted}`}>
                                 {ratingLabels[log.memory_level]}
                               </p>
                             </div>
+
                             <button
                               type="button"
                               title="Delete activity"
