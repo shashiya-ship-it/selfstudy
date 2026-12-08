@@ -11,6 +11,7 @@ import {
   Target,
   ChartNoAxesCombined,
   FileText,
+  Brain,
   ArrowUpRight,
 } from "lucide-react";
 
@@ -71,6 +72,13 @@ const features = [
     href: "/paper-marks",
     color: "orange",
   },
+  {
+    title: "Forgetting Curve",
+    description: "Track memory retention for each topic and plan effective revisions.",
+    icon: Brain,
+    href: "/forgetting-curve",
+    color: "violet",
+  },
 ];
 
 const colors: Record<string, string> = {
@@ -106,13 +114,7 @@ export default function FeaturesGrid({ dark }: FeaturesGridProps) {
           >
             <div className="mb-6 flex items-center justify-between">
               <div
-                className={`flex h-14 w-14 items-center justify-center rounded-2xl border ${
-                  dark
-                    ? colors[feature.color]
-                    : colors[feature.color]
-                        .replace("bg-", "bg-")
-                        .replace("text-", "text-")
-                }`}
+                className={`flex h-14 w-14 items-center justify-center rounded-2xl border ${colors[feature.color]}`}
               >
                 <Icon size={26} strokeWidth={1.8} />
               </div>
