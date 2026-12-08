@@ -16,6 +16,7 @@ import {
   BarChart3,
   PlusCircle,
   LayoutDashboard,
+  Trash2,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -76,8 +77,6 @@ export default function ProgressPage() {
   const [period, setPeriod] = useState<Period>("week");
   const [activeTab, setActiveTab] = useState<MainTab>("overview");
 
-  // Current date is set after the component mounts.
-  // This prevents Next.js prerendering errors caused by new Date().
   const [todayDate, setTodayDate] = useState("");
 
   const [manualSubject, setManualSubject] = useState("");
@@ -88,6 +87,14 @@ export default function ProgressPage() {
   const [manualMessage, setManualMessage] = useState("");
   const [manualError, setManualError] = useState(false);
 
+  // Delete states
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
+    null
+  );
+  const [deleteMessage, setDeleteMessage] = useState("");
+  const [deleteError, setDeleteError] = useState(false);
+
+  // Set current date after mounting.
   useEffect(() => {
     const now = new Date();
     const year = now.getFullYear();
@@ -99,6 +106,7 @@ export default function ProgressPage() {
     setManualDate(localDate);
   }, []);
 
+  // Load subjects and study sessions.
   useEffect(() => {
     let active = true;
 
@@ -154,6 +162,7 @@ export default function ProgressPage() {
     };
   }, [router, supabase]);
 
+  // Save manual study session.
   async function saveManualSession() {
     setManualMessage("");
     setManualError(false);
@@ -243,6 +252,49 @@ export default function ProgressPage() {
     setSavingManual(false);
   }
 
+  // Delete a study session.
+  async function deleteStudySession(session: StudySession) {
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this study session? This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    setDeletingSessionId(session.id);
+    setDeleteMessage("");
+    setDeleteError(false);
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      router.replace("/login");
+      setDeletingSessionId(null);
+      return;
+    }
+
+    const { error } = await supabase
+      .from("study_sessions")
+      .delete()
+      .eq("id", session.id)
+      .eq("user_id", user.id);
+
+    if (error) {
+      setDeleteMessage(`Unable to delete session: ${error.message}`);
+      setDeleteError(true);
+    } else {
+      setSessions((current) =>
+        current.filter((item) => item.id !== session.id)
+      );
+
+      setDeleteMessage("Study session deleted successfully.");
+    }
+
+    setDeletingSessionId(null);
+  }
+
+  // Statistics.
   const stats = useMemo(() => {
     const totalMinutes = sessions.reduce(
       (sum, session) => sum + session.duration_minutes,
@@ -282,6 +334,7 @@ export default function ProgressPage() {
     };
   }, [sessions, todayDate]);
 
+  // Chart data.
   const chartData = useMemo(() => {
     if (!todayDate) return [];
 
@@ -343,6 +396,7 @@ export default function ProgressPage() {
     return result;
   }, [sessions, period, todayDate]);
 
+  // Subject progress.
   const subjectData = useMemo(() => {
     return subjects
       .map((subject, index) => {
@@ -465,7 +519,7 @@ export default function ProgressPage() {
               </button>
             </div>
 
-            {/* ADD STUDY TIME CATEGORY */}
+            {/* ADD STUDY TIME */}
             {activeTab === "manual" && (
               <section className={`rounded-3xl border p-6 sm:p-8 ${cardClass}`}>
                 <div className="mb-6 flex items-center gap-3">
@@ -604,7 +658,7 @@ export default function ProgressPage() {
               </section>
             )}
 
-            {/* OVERVIEW CATEGORY */}
+            {/* OVERVIEW */}
             {activeTab === "overview" && (
               <>
                 {/* STATISTICS */}
@@ -888,6 +942,123 @@ export default function ProgressPage() {
                     )}
                   </section>
                 </div>
+
+                {/* STUDY SESSIONS */}
+                <section className={`mb-8 rounded-3xl border p-6 sm:p-8 ${cardClass}`}>
+                  <div className="mb-6">
+                    <h2 className={`text-xl font-bold ${headingClass}`}>
+                      Study Sessions
+                    </h2>
+
+                    <p className={`mt-1 text-sm ${mutedClass}`}>
+                      View and manage your recorded study sessions.
+                    </p>
+                  </div>
+
+                  {deleteMessage && (
+                    <p
+                      className={`mb-4 text-sm font-medium ${
+                        deleteError ? "text-red-500" : "text-emerald-500"
+                      }`}
+                    >
+                      {deleteMessage}
+                    </p>
+                  )}
+
+                  {sessions.length === 0 ? (
+                    <div className="rounded-2xl bg-slate-500/5 p-8 text-center">
+                      <BookOpen size={35} className={`mx-auto ${mutedClass}`} />
+
+                      <p className={`mt-3 font-bold ${headingClass}`}>
+                        No Study Sessions
+                      </p>
+
+                      <p className={`mt-1 text-sm ${mutedClass}`}>
+                        Your recorded study sessions will appear here.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {[...sessions]
+                        .sort(
+                          (a, b) =>
+                            new Date(b.studied_at).getTime() -
+                            new Date(a.studied_at).getTime()
+                        )
+                        .map((session) => {
+                          const subject = subjects.find(
+                            (item) => item.id === session.subject_id
+                          );
+
+                          return (
+                            <div
+                              key={session.id}
+                              className={`flex flex-col gap-4 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
+                                dark
+                                  ? "border-white/10 bg-[#050B18]"
+                                  : "border-slate-200 bg-slate-50"
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-3">
+                                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
+                                  <Clock3 size={21} />
+                                </div>
+
+                                <div className="min-w-0">
+                                  <p className={`truncate font-bold ${headingClass}`}>
+                                    {subject?.name || "General Study"}
+                                  </p>
+
+                                  <p className={`mt-1 text-xs ${mutedClass}`}>
+                                    {new Date(session.studied_at).toLocaleString(
+                                      "en-US",
+                                      {
+                                        month: "short",
+                                        day: "numeric",
+                                        year: "numeric",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      }
+                                    )}
+                                  </p>
+
+                                  <p className={`mt-1 text-xs ${mutedClass}`}>
+                                    {session.session_type === "custom"
+                                      ? "Manual Entry"
+                                      : "Timer Session"}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-4 sm:justify-end">
+                                <p className="whitespace-nowrap text-lg font-black text-blue-500">
+                                  {formatDuration(session.duration_minutes)}
+                                </p>
+
+                                <button
+                                  type="button"
+                                  onClick={() => deleteStudySession(session)}
+                                  disabled={deletingSessionId === session.id}
+                                  title="Delete Study Session"
+                                  aria-label="Delete Study Session"
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/20 bg-red-500/10 text-red-500 transition hover:bg-red-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {deletingSessionId === session.id ? (
+                                    <Loader2
+                                      size={18}
+                                      className="animate-spin"
+                                    />
+                                  ) : (
+                                    <Trash2 size={18} />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </section>
 
                 {/* HIGHLIGHTS */}
                 <div className="grid gap-8 lg:grid-cols-2">
