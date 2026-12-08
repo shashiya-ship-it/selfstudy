@@ -9,6 +9,7 @@ import {
   Target,
   TrendingUp,
   ArrowUpRight,
+  Brain,
 } from "lucide-react";
 
 const shortcuts = [
@@ -67,6 +68,14 @@ const shortcuts = [
     href: "/progress",
     color: "text-indigo-400",
     bg: "bg-indigo-500/10",
+  },
+  {
+    title: "Forgetting Curve",
+    description: "Track memory and plan revisions",
+    icon: Brain,
+    href: "/forgetting-curve",
+    color: "text-violet-400",
+    bg: "bg-violet-500/10",
   },
 ];
 
